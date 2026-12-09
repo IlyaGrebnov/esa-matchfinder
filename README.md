@@ -2,9 +2,9 @@
 
 The esa-matchfinder is a C99 library for efficient Lempel-Ziv factorization using enhanced suffix array (ESA).
 
-Copyright (c) 2022-2025 Ilya Grebnov <ilya.grebnov@gmail.com>
+Copyright (c) 2022-2026 Ilya Grebnov <ilya.grebnov@gmail.com>
 
-> * The esa-matchfinder is block based algorithm with maximum supported block size of 512 megabytes finding matches in range of 2..64 bytes using 12x bytes of extra memory. ESA_MATCHFINDER_MATCH_BITS definition could be changed to support larger match finding range, but with reduction in maximum supported block size.
+> * The esa-matchfinder is block based algorithm with maximum supported block size of 512 megabytes finding matches in range of 2..64 bytes using 12x bytes of extra memory. Larger match finding ranges are selected at run time, but with reduction in maximum supported block size: 256 megabytes for matches in range of 2..256 bytes and 128 megabytes for matches in range of 2..1024 bytes.
 > * The esa-matchfinder does not employ any heuristics or search depth limitations and always finds distance optimal matches even on highly repetitive sources. The only exception is matches at beginning at the block; due to implementation details the esa-matchfinder can not find any matches with offset 0.
 > * The esa-matchfinder is fast in best, average and worst cases (see [Benchmarks](#benchmarks) below). But the esa-matchfinder is sensitive to fast memory and software prefetching and might not be suitable for some CPU architectures. The esa-matchfinder might also be suboptimal on specific data types (some DNA sequences in particular), so please benchmark yourself.
 > * The esa-matchfinder works with compilers from Microsoft and GNU, but I recommend Clang for best performance. Additionally, the esa-matchfinder is designed for 64-bit systems and will work suboptimally on 32-bit system.
@@ -29,6 +29,17 @@ The esa-matchfinder finds all distance optimal matches (between min_match_length
 The esa-matchfinder released under the [Apache License Version 2.0](LICENSE "Apache license") and is considered suitable for production use. However, no warranty or fitness for a particular purpose is expressed or implied.
 
 ## Changes
+* December 9, 2026 (1.3.0)
+  * Updated libsais to v2.12.3.
+  * Improved performance of input block parsing and match finding.
+  * Match finding range is now selected at run time (up to 1024 bytes); ESA_MATCHFINDER_MATCH_BITS, ESA_MATCHFINDER_MAX_BLOCK_SIZE, ESA_MATCHFINDER_MIN_MATCH_LENGTH and ESA_MATCHFINDER_MAX_MATCH_LENGTH definitions were removed.
+  * New API esa_matchfinder_skip to advance the position without indexing the skipped positions.
+  * Fixed esa_matchfinder_find_all_matches_in_window returning matches outside the window.
+  * Fixed a data race in the multi-threaded construction of the interval tree.
+  * Fixed byte order detection and suffix array conversion on big-endian targets.
+  * Fixed out-of-bounds writes with maximum block sizes above 357,913,728 in 32-bit builds.
+  * Fixed compilation with MSVC for ARM64EC targets.
+  * Resolved undefined behavior (prefetch address computation, signed overflow, unaligned stores) and compiler warnings under -Wconversion.
 * September 1, 2025 (1.2.2)
   * Updated libsais to v2.10.4.
   * Tuned prefetch distance for improved throughput.
@@ -56,7 +67,7 @@ long long multi_pass_optimal_parse(const unsigned char * buffer, int size)
     {
         for (int pass = 0; pass < 2; pass += 1)
         {
-            ESA_MATCHFINDER_MATCH matches[ESA_MATCHFINDER_MAX_MATCH_LENGTH];
+            ESA_MATCHFINDER_MATCH matches[/*max_match_length - min_match_length + 2*/ 64];
 
             esa_matchfinder_rewind(mf, /*position*/ 0);
 
@@ -78,182 +89,115 @@ long long multi_pass_optimal_parse(const unsigned char * buffer, int size)
 # Benchmarks #
   
 ## Methodology ##
-  * Input files were capped at 510MB for tests on x86-64 architecture and 128MB for tests on ARMv8 architecture
-  * For all match finders maximum match length was set to 64 bytes (other parameters were not changed)
-  * Optimality is defined as percentage of optimal matches (longest possible length) found across all possible matches
-  * The timings are minimum of five runs measuring single-threaded performance in *optimal* parsing mode
+  * Input files were capped at 510MB
+  * For all match finders maximum match length was set to 64 bytes
+  * Optimality is defined as percentage of optimal matches (the longest length at its nearest occurrence) found across all possible matches
+  * The timings are the median of 7 runs measuring single-threaded performance in *optimal* parsing mode; every run is preceded by a 250 ms pause
+  * LZMA match finders were set up as LZMA's encoder configures them for a match length of 64: HC5 with cut value 24, BT4 with cut value 48
+  * LZMA dictionary size was set to the size of the input file
+  * The benchmark process was pinned to logical processors 0-15 (the eight cores that share the 96MB L3 cache)
 
-## Specification (x86-64 architecture) ##
-  * OS: Microsoft Windows 10 Pro 64-Bit
-  * CPU: Intel Core i7-9700K Processor (12M Cache, 5GHz)
-  * RAM: 2x8 GB dual-channel DDR4 (4133 MHz, 17-17-17-37)
-  * Compiler: Microsoft Visual C++ compiler v14.32 
-  * Optimizations: /MD /DNDEBUG /O2 /GL /arch:AVX2
+## Specification ##
+  * OS: Windows 11 Pro 26H2 (64-bit)
+  * CPU: AMD Ryzen 9 9950X3D (16C / 32T, 128MB L3 cache, PBO +200Mhz, CO -10 all-core)
+  * RAM: 2 x 48 GB DDR5-6000 (28-36-36-60)
+  * Compiler: clang 19.1.5 '-std=c++20 -O3 -march=znver5 -fopenmp -DLIBSAIS_OPENMP -DESA_MATCHFINDER_OPENMP -DNDEBUG'
 
-### Silesia Corpus (x86-64 architecture) ###
+### Silesia Corpus ###
 
-| file | size | esa-matchfinder v1.0.0 | optimality | LZMA HC4 v21.07 | optimality | LZMA BT4 v21.07 | optimality |
+| file | size | esa-matchfinder v1.3.0 | optimality | LZMA HC5 v26.06 | optimality | LZMA BT4 v26.06 | optimality |
 |:----:|:----:|:----------------------:|:----------:|:---------------:|:----------:|:---------------:|:----------:|
-| dickens | 10192446 | **0.715 sec (14.26 MB/s)** | 100.00% | 3.632 sec (2.81 MB/s) | 40.43% | 2.880 sec (3.54 MB/s) | 99.84% |
-| mozilla | 51220480 | **3.533 sec (14.50 MB/s)** | 100.00% | 12.364 sec (4.14 MB/s) | 55.98% | 8.546 sec (5.99 MB/s) | 80.08% |
-| mr | 9970564 | **0.865 sec (11.53 MB/s)** | 100.00% | 1.680 sec (5.93 MB/s) | 56.13% | 1.688 sec (5.91 MB/s) | 94.35% |
-| nci | 33553445 | **3.626 sec (9.25 MB/s)** | 100.00% | 6.155 sec (5.45 MB/s) | 16.25% | 5.957 sec (5.63 MB/s) | 61.62% |
-| ooffice | 6152192 | **0.324 sec (18.99 MB/s)** | 100.00% | 1.120 sec (5.49 MB/s) | 70.35% | 0.780 sec (7.89 MB/s) | 84.30% |
-| osdb | 10085684 | **0.599 sec (16.84 MB/s)** | 100.00% | 2.191 sec (4.60 MB/s) | 35.58% | 1.716 sec (5.88 MB/s) | 85.83% |
-| reymont | 6627202 | **0.478 sec (13.86 MB/s)** | 100.00% | 1.644 sec (4.03 MB/s) | 27.64% | 1.586 sec (4.18 MB/s) | 99.43% |
-| samba | 21606400 | **1.484 sec (14.56 MB/s)** | 100.00% | 4.093 sec (5.28 MB/s) | 63.92% | 2.932 sec (7.37 MB/s) | 85.49% |
-| sao | 7251944 | **0.405 sec (17.91 MB/s)** | 100.00% | 1.345 sec (5.39 MB/s) | 34.99% | 0.997 sec (7.27 MB/s) | 51.66% |
-| webster | 41458703 | **4.388 sec (9.45 MB/s)** | 100.00% | 15.712 sec (2.64 MB/s) | 38.14% | 12.630 sec (3.28 MB/s) | 95.90% |
-| x-ray | 8474240 | **0.412 sec (20.57 MB/s)** | 100.00% | 1.751 sec (4.84 MB/s) | 90.99% | 1.081 sec (7.84 MB/s) | 95.25% |
-| xml | 5345280 | **0.278 sec (19.23 MB/s)** | 100.00% | 0.777 sec (6.88 MB/s) | 57.68% | 0.667 sec (8.01 MB/s) | 98.50% |
+| dickens | 10192446 | **0.306 sec (33.26 MB/s)** | 100.00% | 1.458 sec (6.99 MB/s) | 53.04% | 1.542 sec (6.61 MB/s) | 99.87% |
+| mozilla | 51220480 | **1.405 sec (36.46 MB/s)** | 100.00% | 5.013 sec (10.22 MB/s) | 55.15% | 5.589 sec (9.16 MB/s) | 83.45% |
+| mr | 9970564 | **0.234 sec (42.54 MB/s)** | 100.00% | 0.835 sec (11.94 MB/s) | 61.73% | 0.901 sec (11.06 MB/s) | 95.94% |
+| nci | 33553445 | **1.491 sec (22.51 MB/s)** | 100.00% | 2.849 sec (11.78 MB/s) | 18.10% | 3.769 sec (8.90 MB/s) | 79.62% |
+| ooffice | 6152192 | **0.144 sec (42.58 MB/s)** | 100.00% | 0.351 sec (17.54 MB/s) | 65.66% | 0.407 sec (15.10 MB/s) | 84.55% |
+| osdb | 10085684 | **0.234 sec (43.13 MB/s)** | 100.00% | 0.852 sec (11.84 MB/s) | 35.33% | 0.953 sec (10.59 MB/s) | 85.84% |
+| reymont | 6627202 | **0.211 sec (31.35 MB/s)** | 100.00% | 0.741 sec (8.95 MB/s) | 34.78% | 0.975 sec (6.80 MB/s) | 99.56% |
+| samba | 21606400 | **0.625 sec (34.56 MB/s)** | 100.00% | 1.604 sec (13.47 MB/s) | 66.48% | 1.760 sec (12.28 MB/s) | 86.67% |
+| sao | 7251944 | **0.152 sec (47.79 MB/s)** | 100.00% | 0.460 sec (15.78 MB/s) | 36.61% | 0.453 sec (16.01 MB/s) | 51.66% |
+| webster | 41458703 | **1.659 sec (24.99 MB/s)** | 100.00% | 6.166 sec (6.72 MB/s) | 45.66% | 7.808 sec (5.31 MB/s) | 98.04% |
+| x-ray | 8474240 | **0.171 sec (49.63 MB/s)** | 100.00% | 0.535 sec (15.83 MB/s) | 71.65% | 0.439 sec (19.28 MB/s) | 95.25% |
+| xml | 5345280 | **0.127 sec (41.96 MB/s)** | 100.00% | 0.382 sec (13.98 MB/s) | 59.04% | 0.428 sec (12.49 MB/s) | 99.00% |
 
-### Large Canterbury Corpus (x86-64 architecture) ###
+### Large Canterbury Corpus ###
 
-| file | size | esa-matchfinder v1.0.0 | optimality | LZMA HC4 v21.07 | optimality | LZMA BT4 v21.07 | optimality |
+| file | size | esa-matchfinder v1.3.0 | optimality | LZMA HC5 v26.06 | optimality | LZMA BT4 v26.06 | optimality |
 |:----:|:----:|:----------------------:|:----------:|:---------------:|:----------:|:---------------:|:----------:|
-| bible.txt | 4047392 | **0.256 sec (15.81 MB/s)** | 100.00% | 1.021 sec (3.96 MB/s) | 50.12% | 0.806 sec (5.02 MB/s) | 99.83% |
-| E.coli | 4638690 | **0.327 sec (14.19 MB/s)** | 100.00% | 0.817 sec (5.68 MB/s) | 2.70% | 1.603 sec (2.89 MB/s) | 99.95% |
-| world192.txt | 2473400 | **0.138 sec (17.92 MB/s)** | 100.00% | 0.525 sec (4.71 MB/s) | 63.90% | 0.363 sec (6.81 MB/s) | 99.10% |
+| bible.txt | 4047392 | **0.119 sec (33.92 MB/s)** | 100.00% | 0.447 sec (9.05 MB/s) | 58.85% | 0.492 sec (8.22 MB/s) | 99.92% |
+| E.coli | 4638690 | **0.156 sec (29.71 MB/s)** | 100.00% | 0.539 sec (8.60 MB/s) | 5.94% | 0.920 sec (5.04 MB/s) | 100.00% |
+| world192.txt | 2473400 | **0.070 sec (35.55 MB/s)** | 100.00% | 0.218 sec (11.33 MB/s) | 66.32% | 0.234 sec (10.57 MB/s) | 99.18% |
 
-### Manzini Corpus (x86-64 architecture) ###
+### Manzini Corpus ###
 
-| file | size | esa-matchfinder v1.0.0 | optimality | LZMA HC4 v21.07 | optimality | LZMA BT4 v21.07 | optimality |
+| file | size | esa-matchfinder v1.3.0 | optimality | LZMA HC5 v26.06 | optimality | LZMA BT4 v26.06 | optimality |
 |:----:|:----:|:----------------------:|:----------:|:---------------:|:----------:|:---------------:|:----------:|
-| chr22.dna | 34553758 | **4.651 sec (7.43 MB/s)** | 100.00% | 6.019 sec (5.74 MB/s) | 4.67% | 18.142 sec (1.90 MB/s) | 96.22% |
-| etext99 | 105277340 | **12.065 sec (8.73 MB/s)** | 100.00% | 46.457 sec (2.27 MB/s) | 24.64% | 46.607 sec (2.26 MB/s) | 98.62% |
-| gcc-3.0.tar | 86630400 | **8.230 sec (10.53 MB/s)** | 100.00% | 23.390 sec (3.70 MB/s) | 59.21% | 17.811 sec (4.86 MB/s) | 94.33% |
-| howto | 39422105 | **3.259 sec (12.10 MB/s)** | 100.00% | 14.254 sec (2.77 MB/s) | 45.33% | 10.613 sec (3.71 MB/s) | 95.05% |
-| jdk13c | 69728899 | **6.522 sec (10.69 MB/s)** | 100.00% | 11.797 sec (5.91 MB/s) | 61.10% | 10.246 sec (6.81 MB/s) | 92.01% |
-| linux-2.4.5.tar | 116254720 | **11.075 sec (10.50 MB/s)** | 100.00% | 36.868 sec (3.15 MB/s) | 57.33% | 27.014 sec (4.30 MB/s) | 93.13% |
-| rctail96 | 114711151 | **10.375 sec (11.06 MB/s)** | 100.00% | 31.860 sec (3.60 MB/s) | 54.54% | 26.365 sec (4.35 MB/s) | 98.46% |
-| rfc | 116421901 | **14.677 sec (7.93 MB/s)** | 100.00% | 37.246 sec (3.13 MB/s) | 35.41% | 33.363 sec (3.49 MB/s) | 87.53% |
-| sprot34.dat | 109617186 | **11.628 sec (9.43 MB/s)** | 100.00% | 53.546 sec (2.05 MB/s) | 59.60% | 28.559 sec (3.84 MB/s) | 93.73% |
-| w3c2 | 104201579 | **9.480 sec (10.99 MB/s)** | 100.00% | 19.914 sec (5.23 MB/s) | 64.99% | 15.080 sec (6.91 MB/s) | 93.09% |
+| chr22.dna | 34553758 | **1.817 sec (19.02 MB/s)** | 100.00% | 3.977 sec (8.69 MB/s) | 5.53% | 10.989 sec (3.14 MB/s) | 99.97% |
+| etext99 | 105277340 | **4.671 sec (22.54 MB/s)** | 100.00% | 21.094 sec (4.99 MB/s) | 34.63% | 31.131 sec (3.38 MB/s) | 99.61% |
+| gcc-3.0.tar | 86630400 | **3.200 sec (27.07 MB/s)** | 100.00% | 9.623 sec (9.00 MB/s) | 63.31% | 11.193 sec (7.74 MB/s) | 96.51% |
+| howto | 39422105 | **1.411 sec (27.94 MB/s)** | 100.00% | 5.537 sec (7.12 MB/s) | 53.47% | 6.194 sec (6.36 MB/s) | 96.09% |
+| jdk13c | 69728899 | **2.524 sec (27.63 MB/s)** | 100.00% | 5.310 sec (13.13 MB/s) | 62.87% | 6.320 sec (11.03 MB/s) | 94.91% |
+| linux-2.4.5.tar | 116254720 | **4.549 sec (25.55 MB/s)** | 100.00% | 15.724 sec (7.39 MB/s) | 61.77% | 18.041 sec (6.44 MB/s) | 95.91% |
+| rctail96 | 114711151 | **4.349 sec (26.37 MB/s)** | 100.00% | 14.258 sec (8.05 MB/s) | 59.28% | 17.107 sec (6.71 MB/s) | 99.03% |
+| rfc | 116421901 | **5.540 sec (21.01 MB/s)** | 100.00% | 16.325 sec (7.13 MB/s) | 40.14% | 23.055 sec (5.05 MB/s) | 90.83% |
+| sprot34.dat | 109617186 | **4.560 sec (24.04 MB/s)** | 100.00% | 18.830 sec (5.82 MB/s) | 64.32% | 18.508 sec (5.92 MB/s) | 96.03% |
+| w3c2 | 104201579 | **3.775 sec (27.60 MB/s)** | 100.00% | 8.635 sec (12.07 MB/s) | 67.46% | 9.236 sec (11.28 MB/s) | 94.55% |
 
-### Large Text Compression Benchmark Corpus (x86-64 architecture) ###
+### Large Text Compression Benchmark Corpus ###
 
-| file | size | esa-matchfinder v1.0.0 | optimality | LZMA HC4 v21.07 | optimality | LZMA BT4 v21.07 | optimality |
+| file | size | esa-matchfinder v1.3.0 | optimality | LZMA HC5 v26.06 | optimality | LZMA BT4 v26.06 | optimality |
 |:----:|:----:|:----------------------:|:----------:|:---------------:|:----------:|:---------------:|:----------:|
-| enwik8 | 100000000 | **10.241 sec (9.76 MB/s)** | 100.00% | 48.950 sec (2.04 MB/s) | 33.41% | 40.285 sec (2.48 MB/s) | 96.56% |
-| enwik9 | 534773760 | **81.713 sec (6.54 MB/s)** | 100.00% | 277.775 sec (1.93 MB/s) | 24.76% | 257.795 sec (2.07 MB/s) | 91.65% |
+| enwik8 | 100000000 | **4.134 sec (24.19 MB/s)** | 100.00% | 21.341 sec (4.69 MB/s) | 41.52% | 27.502 sec (3.64 MB/s) | 98.34% |
+| enwik9 | 534773760 | **27.909 sec (19.16 MB/s)** | 100.00% | 143.184 sec (3.73 MB/s) | 30.93% | 193.315 sec (2.77 MB/s) | 95.85% |
 
-### The Gauntlet Corpus (x86-64 architecture) ###
+### The Gauntlet Corpus ###
 
-| file | size | esa-matchfinder v1.0.0 | optimality | LZMA HC4 v21.07 | optimality | LZMA BT4 v21.07 | optimality |
+| file | size | esa-matchfinder v1.3.0 | optimality | LZMA HC5 v26.06 | optimality | LZMA BT4 v26.06 | optimality |
 |:----:|:----:|:----------------------:|:----------:|:---------------:|:----------:|:---------------:|:----------:|
-| abac | 200000 | 0.013 sec (15.38 MB/s) | 100.00% | **0.006 sec (33.33 MB/s)** | 100.00% | 0.008 sec (25.00 MB/s) | 100.00% |
-| abba | 10500596 | **1.045 sec (10.05 MB/s)** | 100.00% | 2.926 sec (3.59 MB/s) | 0.03% | 2.789 sec (3.77 MB/s) | 97.64% |
-| book1x20 | 15375420 | **0.952 sec (16.15 MB/s)** | 100.00% | 4.008 sec (3.84 MB/s) | 30.82% | 2.912 sec (5.28 MB/s) | 99.87% |
-| fib_s14930352 | 14930352 | **0.861 sec (17.34 MB/s)** | 100.00% | 1.844 sec (8.10 MB/s) | 96.99% | 1.057 sec (14.13 MB/s) | 100.00% |
-| fss10 | 12078908 | **0.660 sec (18.30 MB/s)** | 100.00% | 1.682 sec (7.18 MB/s) | 95.65% | 0.989 sec (12.21 MB/s) | 100.00% |
-| fss9 | 2851443 | **0.128 sec (22.28 MB/s)** | 100.00% | 0.397 sec (7.18 MB/s) | 95.65% | 0.233 sec (12.24 MB/s) | 100.00% |
-| houston | 3839141 | 0.257 sec (14.94 MB/s) | 100.00% | **0.141 sec (27.23 MB/s)** | 97.64% | 0.173 sec (22.19 MB/s) | 100.00% |
-| paper5x80 | 956322 | **0.036 sec (26.56 MB/s)** | 100.00% | 0.073 sec (13.10 MB/s) | 94.59% | 0.071 sec (13.47 MB/s) | 99.94% |
-| test1 | 2097152 | 0.080 sec (26.21 MB/s) | 100.00% | **0.070 sec (29.96 MB/s)** | 100.00% | 0.101 sec (20.76 MB/s) | 100.00% |
-| test2 | 2097152 | 0.080 sec (26.21 MB/s) | 100.00% | **0.070 sec (29.96 MB/s)** | 100.00% | 0.101 sec (20.76 MB/s) | 100.00% |
-| test3 | 2097088 | 0.077 sec (27.23 MB/s) | 100.00% | **0.071 sec (29.54 MB/s)** | 100.00% | 0.086 sec (24.38 MB/s) | 100.00% |
+| abac | 200000 | 0.008 sec (23.77 MB/s) | 100.00% | **0.003 sec (61.72 MB/s)** | 100.00% | 0.006 sec (34.78 MB/s) | 100.00% |
+| abba | 10500596 | **0.345 sec (30.40 MB/s)** | 100.00% | 1.674 sec (6.27 MB/s) | 0.02% | 1.861 sec (5.64 MB/s) | 100.00% |
+| book1x20 | 15375420 | **0.349 sec (44.09 MB/s)** | 100.00% | 1.797 sec (8.56 MB/s) | 50.47% | 1.936 sec (7.94 MB/s) | 99.89% |
+| fib_s14930352 | 14930352 | **0.294 sec (50.70 MB/s)** | 100.00% | 0.663 sec (22.52 MB/s) | 97.99% | 0.479 sec (31.15 MB/s) | 100.00% |
+| fss10 | 12078908 | **0.242 sec (49.97 MB/s)** | 100.00% | 0.581 sec (20.79 MB/s) | 86.34% | 0.396 sec (30.47 MB/s) | 100.00% |
+| fss9 | 2851443 | **0.057 sec (50.39 MB/s)** | 100.00% | 0.139 sec (20.59 MB/s) | 86.34% | 0.093 sec (30.58 MB/s) | 100.00% |
+| houston | 3839141 | 0.113 sec (33.97 MB/s) | 100.00% | **0.072 sec (53.37 MB/s)** | 97.64% | 0.105 sec (36.44 MB/s) | 100.00% |
+| paper5x80 | 956322 | **0.019 sec (49.38 MB/s)** | 100.00% | 0.038 sec (25.27 MB/s) | 96.15% | 0.045 sec (21.21 MB/s) | 99.94% |
+| test1 | 2097152 | 0.042 sec (50.24 MB/s) | 100.00% | **0.040 sec (53.04 MB/s)** | 100.00% | 0.066 sec (31.93 MB/s) | 100.00% |
+| test2 | 2097152 | 0.042 sec (49.96 MB/s) | 100.00% | **0.039 sec (54.08 MB/s)** | 100.00% | 0.066 sec (31.77 MB/s) | 100.00% |
+| test3 | 2097088 | **0.028 sec (75.20 MB/s)** | 100.00% | 0.052 sec (40.38 MB/s) | 100.00% | 0.053 sec (39.21 MB/s) | 100.00% |
 
-### Pizza & Chilli Corpus (x86-64 architecture) ###
+### Pizza & Chilli Corpus ###
 
-| file | size | esa-matchfinder v1.0.0 | optimality | LZMA HC4 v21.07 | optimality | LZMA BT4 v21.07 | optimality |
+| file | size | esa-matchfinder v1.3.0 | optimality | LZMA HC5 v26.06 | optimality | LZMA BT4 v26.06 | optimality |
 |:----:|:----:|:----------------------:|:----------:|:---------------:|:----------:|:---------------:|:----------:|
-| dblp.xml | 296135874 | **39.566 sec (7.48 MB/s)** | 100.00% | 100.764 sec (2.94 MB/s) | 46.52% | 74.943 sec (3.95 MB/s) | 93.38% |
-| dna | 403927746 | 98.964 sec (4.08 MB/s) | 100.00% | **72.058 sec (5.61 MB/s)** | 0.51% | 314.605 sec (1.28 MB/s) | 63.97% |
-| english.1024MB | 534773760 | **94.228 sec (5.68 MB/s)** | 100.00% | 266.114 sec (2.01 MB/s) | 15.29% | 309.063 sec (1.73 MB/s) | 95.59% |
-| pitches | 55832855 | **3.698 sec (15.10 MB/s)** | 100.00% | 16.901 sec (3.30 MB/s) | 79.95% | 10.341 sec (5.40 MB/s) | 95.11% |
-| proteins | 534773760 | **69.993 sec (7.64 MB/s)** | 100.00% | 463.257 sec (1.15 MB/s) | 43.66% | 320.663 sec (1.67 MB/s) | 99.85% |
-| sources | 210866607 | **22.116 sec (9.53 MB/s)** | 100.00% | 73.429 sec (2.87 MB/s) | 54.69% | 56.835 sec (3.71 MB/s) | 93.25% |
+| dblp.xml | 296135874 | **12.946 sec (22.87 MB/s)** | 100.00% | 44.545 sec (6.65 MB/s) | 48.64% | 50.845 sec (5.82 MB/s) | 98.55% |
+| dna | 403927746 | **34.402 sec (11.74 MB/s)** | 100.00% | 47.353 sec (8.53 MB/s) | 0.74% | 271.401 sec (1.49 MB/s) | 99.77% |
+| english.1024MB | 534773760 | **29.698 sec (18.01 MB/s)** | 100.00% | 136.274 sec (3.92 MB/s) | 22.48% | 236.850 sec (2.26 MB/s) | 99.70% |
+| pitches | 55832855 | **1.728 sec (32.31 MB/s)** | 100.00% | 6.043 sec (9.24 MB/s) | 74.30% | 6.756 sec (8.26 MB/s) | 95.88% |
+| proteins | 534773760 | **27.377 sec (19.53 MB/s)** | 100.00% | 340.426 sec (1.57 MB/s) | 69.93% | 234.623 sec (2.28 MB/s) | 99.96% |
+| sources | 210866607 | **9.022 sec (23.37 MB/s)** | 100.00% | 33.275 sec (6.34 MB/s) | 59.31% | 39.502 sec (5.34 MB/s) | 96.06% |
 
-### Pizza & Chilli Repetitive Corpus (x86-64 architecture) ###
+### Pizza & Chilli Repetitive Corpus ###
 
-| file | size | esa-matchfinder v1.0.0 | optimality | LZMA HC4 v21.07 | optimality | LZMA BT4 v21.07 | optimality |
+| file | size | esa-matchfinder v1.3.0 | optimality | LZMA HC5 v26.06 | optimality | LZMA BT4 v26.06 | optimality |
 |:----:|:----:|:----------------------:|:----------:|:---------------:|:----------:|:---------------:|:----------:|
-| cere | 461286644 | **68.413 sec (6.74 MB/s)** | 100.00% | 77.037 sec (5.99 MB/s) | 7.30% | 266.363 sec (1.73 MB/s) | 94.04% |
-| coreutils | 205281778 | **18.967 sec (10.82 MB/s)** | 100.00% | 54.280 sec (3.78 MB/s) | 34.14% | 40.171 sec (5.11 MB/s) | 87.59% |
-| einstein.de.txt | 92758441 | **6.620 sec (14.01 MB/s)** | 100.00% | 10.236 sec (9.06 MB/s) | 80.28% | 9.088 sec (10.21 MB/s) | 96.82% |
-| einstein.en.txt | 467626544 | **39.117 sec (11.95 MB/s)** | 100.00% | 56.046 sec (8.34 MB/s) | 77.54% | 48.619 sec (9.62 MB/s) | 97.64% |
-| Escherichia_Coli | 112689515 | **16.191 sec (6.96 MB/s)** | 100.00% | 19.889 sec (5.67 MB/s) | 0.26% | 63.204 sec (1.78 MB/s) | 96.93% |
-| influenza | 154808555 | 44.042 sec (3.52 MB/s) | 100.00% | **25.125 sec (6.16 MB/s)** | 28.19% | 27.703 sec (5.59 MB/s) | 98.49% |
-| kernel | 257961616 | **21.931 sec (11.76 MB/s)** | 100.00% | 81.326 sec (3.17 MB/s) | 24.72% | 59.968 sec (4.30 MB/s) | 93.18% |
-| para | 429265758 | **69.888 sec (6.14 MB/s)** | 100.00% | 73.130 sec (5.87 MB/s) | 3.94% | 251.836 sec (1.70 MB/s) | 93.09% |
-| world_leaders | 46968181 | **5.758 sec (8.16 MB/s)** | 100.00% | 6.124 sec (7.67 MB/s) | 40.96% | 6.126 sec (7.67 MB/s) | 62.59% |
-| dblp.xml.00001.1 | 104857600 | **12.065 sec (8.69 MB/s)** | 100.00% | 18.851 sec (5.56 MB/s) | 32.29% | 16.655 sec (6.30 MB/s) | 96.79% |
-| dblp.xml.00001.2 | 104857600 | **12.765 sec (8.21 MB/s)** | 100.00% | 18.972 sec (5.53 MB/s) | 32.01% | 16.767 sec (6.25 MB/s) | 96.99% |
-| dblp.xml.0001.1 | 104857600 | **13.064 sec (8.03 MB/s)** | 100.00% | 18.952 sec (5.53 MB/s) | 32.36% | 16.712 sec (6.27 MB/s) | 96.76% |
-| dblp.xml.0001.2 | 104857600 | **15.651 sec (6.70 MB/s)** | 100.00% | 19.258 sec (5.44 MB/s) | 30.31% | 17.409 sec (6.02 MB/s) | 96.99% |
-| dna.001.1 | 104857600 | **16.519 sec (6.35 MB/s)** | 100.00% | 18.601 sec (5.64 MB/s) | 0.23% | 33.080 sec (3.17 MB/s) | 99.49% |
-| english.001.2 | 104857600 | **11.087 sec (9.46 MB/s)** | 100.00% | 29.621 sec (3.54 MB/s) | 36.64% | 21.313 sec (4.92 MB/s) | 99.32% |
-| proteins.001.1 | 104857600 | 12.562 sec (8.35 MB/s) | 100.00% | 24.271 sec (4.32 MB/s) | 89.70% | **12.411 sec (8.45 MB/s)** | 99.99% |
-| sources.001.2 | 104857600 | **10.484 sec (10.00 MB/s)** | 100.00% | 20.817 sec (5.04 MB/s) | 43.87% | 16.775 sec (6.25 MB/s) | 97.24% |
-| fib41 | 267914296 | 19.852 sec (13.50 MB/s) | 100.00% | 33.175 sec (8.08 MB/s) | 96.99% | **19.070 sec (14.05 MB/s)** | 100.00% |
-| rs.13 | 216747218 | **16.024 sec (13.53 MB/s)** | 100.00% | 30.276 sec (7.16 MB/s) | 95.65% | 17.824 sec (12.16 MB/s) | 100.00% |
-| tm29 | 268435456 | **19.926 sec (13.47 MB/s)** | 100.00% | 51.541 sec (5.21 MB/s) | 89.58% | 26.480 sec (10.14 MB/s) | 100.00% |
-
-## Specification (ARMv8 architecture) ##
-  * OS: Ubuntu 20.04 LTS 64-Bit
-  * CPU: ODROID-N2+ Amlogic S922X (Cortex-A73 2.4Ghz)
-  * RAM: 4GB LPDDR4 (2666 MHz) 
-  * Compiler: Clang v10.0.0
-  * Optimizations: -DNDEBUG -O3 -flto=thin -mcpu=native
-
-### Silesia Corpus (ARMv8 architecture) ###
-
-| file | size | esa-matchfinder v1.0.0 | optimality | LZMA HC4 v21.07 | optimality | LZMA BT4 v21.07 | optimality |
-|:----:|:----:|:----------------------:|:----------:|:---------------:|:----------:|:---------------:|:----------:|
-| dickens | 10192446 | **4.595 sec (2.22 MB/s)** | 100.00% | 18.955 sec (0.54 MB/s) | 40.43% | 9.678 sec (1.05 MB/s) | 99.84% |
-| mozilla | 51220480 | **18.435 sec (2.78 MB/s)** | 100.00% | 43.410 sec (1.18 MB/s) | 55.98% | 24.890 sec (2.06 MB/s) | 80.08% |
-| mr | 9970564 | **4.070 sec (2.45 MB/s)** | 100.00% | 7.299 sec (1.37 MB/s) | 56.13% | 5.935 sec (1.68 MB/s) | 94.35% |
-| nci | 33553445 | 18.982 sec (1.77 MB/s) | 100.00% | 18.183 sec (1.85 MB/s) | 16.25% | **16.916 sec (1.98 MB/s)** | 61.62% |
-| ooffice | 6152192 | **1.884 sec (3.27 MB/s)** | 100.00% | 5.239 sec (1.17 MB/s) | 70.35% | 2.779 sec (2.21 MB/s) | 84.30% |
-| osdb | 10085684 | **4.090 sec (2.47 MB/s)** | 100.00% | 9.079 sec (1.11 MB/s) | 35.58% | 5.522 sec (1.83 MB/s) | 85.83% |
-| reymont | 6627202 | **3.094 sec (2.14 MB/s)** | 100.00% | 6.582 sec (1.01 MB/s) | 27.64% | 5.023 sec (1.32 MB/s) | 99.43% |
-| samba | 21606400 | **8.063 sec (2.68 MB/s)** | 100.00% | 16.016 sec (1.35 MB/s) | 63.92% | 8.947 sec (2.42 MB/s) | 85.49% |
-| sao | 7251944 | **2.553 sec (2.84 MB/s)** | 100.00% | 6.461 sec (1.12 MB/s) | 34.99% | 3.753 sec (1.93 MB/s) | 51.66% |
-| webster | 41458703 | **23.900 sec (1.73 MB/s)** | 100.00% | 67.306 sec (0.62 MB/s) | 38.14% | 36.756 sec (1.13 MB/s) | 95.90% |
-| x-ray | 8474240 | **2.221 sec (3.82 MB/s)** | 100.00% | 7.558 sec (1.12 MB/s) | 90.99% | 3.921 sec (2.16 MB/s) | 95.25% |
-| xml | 5345280 | **1.590 sec (3.36 MB/s)** | 100.00% | 2.380 sec (2.25 MB/s) | 57.68% | 1.910 sec (2.80 MB/s) | 98.50% |
-
-### Large Canterbury Corpus (ARMv8 architecture) ###
-
-| file | size | esa-matchfinder v1.0.0 | optimality | LZMA HC4 v21.07 | optimality | LZMA BT4 v21.07 | optimality |
-|:----:|:----:|:----------------------:|:----------:|:---------------:|:----------:|:---------------:|:----------:|
-| bible.txt | 4047392 | **1.619 sec (2.50 MB/s)** | 100.00% | 4.741 sec (0.85 MB/s) | 50.12% | 2.688 sec (1.51 MB/s) | 99.83% |
-| E.coli | 4638690 | 2.068 sec (2.24 MB/s) | 100.00% | **1.988 sec (2.33 MB/s)** | 2.70% | 5.537 sec (0.84 MB/s) | 99.95% |
-| world192.txt | 2473400 | **0.914 sec (2.71 MB/s)** | 100.00% | 2.583 sec (0.96 MB/s) | 63.90% | 1.243 sec (1.99 MB/s) | 99.10% |
-
-### Manzini Corpus (ARMv8 architecture) ###
-
-| file | size | esa-matchfinder v1.0.0 | optimality | LZMA HC4 v21.07 | optimality | LZMA BT4 v21.07 | optimality |
-|:----:|:----:|:----------------------:|:----------:|:---------------:|:----------:|:---------------:|:----------:|
-| chr22.dna | 34553758 | 24.388 sec (1.42 MB/s) | 100.00% | **14.290 sec (2.42 MB/s)** | 4.67% | 54.272 sec (0.64 MB/s) | 96.22% |
-| etext99 | 105277340 | **66.408 sec (1.59 MB/s)** | 100.00% | 216.948 sec (0.49 MB/s) | 24.64% | 133.282 sec (0.79 MB/s) | 98.62% |
-| gcc-3.0.tar | 86630400 | **41.198 sec (2.10 MB/s)** | 100.00% | 89.721 sec (0.97 MB/s) | 59.21% | 51.345 sec (1.69 MB/s) | 94.33% |
-| howto | 39422105 | **18.222 sec (2.16 MB/s)** | 100.00% | 61.739 sec (0.64 MB/s) | 45.33% | 31.992 sec (1.23 MB/s) | 95.05% |
-| jdk13c | 69728899 | 32.194 sec (2.17 MB/s) | 100.00% | 39.770 sec (1.75 MB/s) | 61.10% | **30.121 sec (2.31 MB/s)** | 92.01% |
-| linux-2.4.5.tar | 116254720 | **55.748 sec (2.09 MB/s)** | 100.00% | 135.994 sec (0.85 MB/s) | 57.33% | 75.110 sec (1.55 MB/s) | 93.13% |
-| rctail96 | 114711151 | **55.181 sec (2.08 MB/s)** | 100.00% | 133.541 sec (0.86 MB/s) | 54.54% | 80.031 sec (1.43 MB/s) | 98.46% |
-| rfc | 116421901 | **73.199 sec (1.59 MB/s)** | 100.00% | 149.776 sec (0.78 MB/s) | 35.41% | 96.395 sec (1.21 MB/s) | 87.53% |
-| sprot34.dat | 109617186 | **58.204 sec (1.88 MB/s)** | 100.00% | 179.813 sec (0.61 MB/s) | 59.60% | 80.105 sec (1.37 MB/s) | 93.73% |
-| w3c2 | 104201579 | 49.571 sec (2.10 MB/s) | 100.00% | 70.244 sec (1.48 MB/s) | 64.99% | **45.104 sec (2.31 MB/s)** | 93.09% |
-
-### Large Text Compression Benchmark Corpus (ARMv8 architecture) ###
-
-| file | size | esa-matchfinder v1.0.0 | optimality | LZMA HC4 v21.07 | optimality | LZMA BT4 v21.07 | optimality |
-|:----:|:----:|:----------------------:|:----------:|:---------------:|:----------:|:---------------:|:----------:|
-| enwik8 | 100000000 | **53.981 sec (1.85 MB/s)** | 100.00% | 206.851 sec (0.48 MB/s) | 33.41% | 112.780 sec (0.89 MB/s) | 96.56% |
-
-### The Gauntlet Corpus (ARMv8 architecture) ###
-
-| file | size | esa-matchfinder v1.0.0 | optimality | LZMA HC4 v21.07 | optimality | LZMA BT4 v21.07 | optimality |
-|:----:|:----:|:----------------------:|:----------:|:---------------:|:----------:|:---------------:|:----------:|
-| abac | 200000 | 0.045 sec (4.40 MB/s) | 100.00% | **0.023 sec (8.78 MB/s)** | 100.00% | 0.046 sec (4.31 MB/s) | 100.00% |
-| abba | 10500596 | 7.005 sec (1.50 MB/s) | 100.00% | **6.204 sec (1.69 MB/s)** | 0.03% | 7.848 sec (1.34 MB/s) | 97.64% |
-| book1x20 | 15375420 | **6.223 sec (2.47 MB/s)** | 100.00% | 25.273 sec (0.61 MB/s) | 30.82% | 12.392 sec (1.24 MB/s) | 99.87% |
-| fib_s14930352 | 14930352 | **3.682 sec (4.06 MB/s)** | 100.00% | 6.112 sec (2.44 MB/s) | 96.99% | 4.503 sec (3.32 MB/s) | 100.00% |
-| fss10 | 12078908 | **3.123 sec (3.87 MB/s)** | 100.00% | 5.428 sec (2.23 MB/s) | 95.65% | 3.771 sec (3.20 MB/s) | 100.00% |
-| fss9 | 2851443 | **0.757 sec (3.77 MB/s)** | 100.00% | 1.277 sec (2.23 MB/s) | 95.65% | 0.891 sec (3.20 MB/s) | 100.00% |
-| houston | 3839141 | 0.788 sec (4.87 MB/s) | 100.00% | **0.502 sec (7.65 MB/s)** | 97.64% | 0.815 sec (4.71 MB/s) | 100.00% |
-| paper5x80 | 956322 | **0.179 sec (5.35 MB/s)** | 100.00% | 0.192 sec (4.97 MB/s) | 94.59% | 0.217 sec (4.41 MB/s) | 99.94% |
-| test1 | 2097152 | 0.481 sec (4.36 MB/s) | 100.00% | **0.245 sec (8.55 MB/s)** | 100.00% | 0.494 sec (4.24 MB/s) | 100.00% |
-| test2 | 2097152 | 0.479 sec (4.38 MB/s) | 100.00% | **0.246 sec (8.54 MB/s)** | 100.00% | 0.494 sec (4.24 MB/s) | 100.00% |
-| test3 | 2097088 | **0.300 sec (6.98 MB/s)** | 100.00% | 0.461 sec (4.55 MB/s) | 100.00% | 0.506 sec (4.15 MB/s) | 100.00% |
+| cere | 461286644 | **22.351 sec (20.64 MB/s)** | 100.00% | 50.071 sec (9.21 MB/s) | 7.42% | 147.818 sec (3.12 MB/s) | 99.83% |
+| coreutils | 205281778 | **7.493 sec (27.40 MB/s)** | 100.00% | 21.680 sec (9.47 MB/s) | 41.89% | 25.053 sec (8.19 MB/s) | 91.42% |
+| einstein.de.txt | 92758441 | **2.325 sec (39.89 MB/s)** | 100.00% | 4.929 sec (18.82 MB/s) | 87.24% | 5.861 sec (15.83 MB/s) | 97.97% |
+| einstein.en.txt | 467626544 | **15.225 sec (30.72 MB/s)** | 100.00% | 27.138 sec (17.23 MB/s) | 83.75% | 31.592 sec (14.80 MB/s) | 99.46% |
+| Escherichia_Coli | 112689515 | **5.430 sec (20.75 MB/s)** | 100.00% | 13.120 sec (8.59 MB/s) | 0.49% | 35.933 sec (3.14 MB/s) | 100.00% |
+| influenza | 154808555 | 19.010 sec (8.14 MB/s) | 100.00% | **14.611 sec (10.60 MB/s)** | 50.39% | 18.285 sec (8.47 MB/s) | 100.00% |
+| kernel | 257961616 | **8.997 sec (28.67 MB/s)** | 100.00% | 29.682 sec (8.69 MB/s) | 35.03% | 34.487 sec (7.48 MB/s) | 96.22% |
+| para | 429265758 | **21.964 sec (19.54 MB/s)** | 100.00% | 48.139 sec (8.92 MB/s) | 4.09% | 148.302 sec (2.89 MB/s) | 99.71% |
+| world_leaders | 46968181 | **2.056 sec (22.84 MB/s)** | 100.00% | 2.633 sec (17.84 MB/s) | 43.55% | 4.224 sec (11.12 MB/s) | 68.72% |
+| dblp.xml.00001.1 | 104857600 | **5.656 sec (18.54 MB/s)** | 100.00% | 8.926 sec (11.75 MB/s) | 36.19% | 10.263 sec (10.22 MB/s) | 98.59% |
+| dblp.xml.00001.2 | 104857600 | **5.856 sec (17.91 MB/s)** | 100.00% | 8.944 sec (11.72 MB/s) | 35.96% | 10.336 sec (10.15 MB/s) | 98.69% |
+| dblp.xml.0001.1 | 104857600 | **6.714 sec (15.62 MB/s)** | 100.00% | 8.994 sec (11.66 MB/s) | 36.25% | 10.289 sec (10.19 MB/s) | 98.61% |
+| dblp.xml.0001.2 | 104857600 | **7.293 sec (14.38 MB/s)** | 100.00% | 9.106 sec (11.51 MB/s) | 34.62% | 10.866 sec (9.65 MB/s) | 98.83% |
+| dna.001.1 | 104857600 | **6.186 sec (16.95 MB/s)** | 100.00% | 12.193 sec (8.60 MB/s) | 0.36% | 22.246 sec (4.71 MB/s) | 99.99% |
+| english.001.2 | 104857600 | **5.506 sec (19.05 MB/s)** | 100.00% | 12.354 sec (8.49 MB/s) | 55.14% | 13.313 sec (7.88 MB/s) | 99.68% |
+| proteins.001.1 | 104857600 | 6.192 sec (16.94 MB/s) | 100.00% | **5.648 sec (18.57 MB/s)** | 97.66% | 7.396 sec (14.18 MB/s) | 100.00% |
+| sources.001.2 | 104857600 | **5.194 sec (20.19 MB/s)** | 100.00% | 9.053 sec (11.58 MB/s) | 54.33% | 10.563 sec (9.93 MB/s) | 98.59% |
+| fib41 | 267914296 | **8.038 sec (33.33 MB/s)** | 100.00% | 11.812 sec (22.68 MB/s) | 97.99% | 8.589 sec (31.19 MB/s) | 100.00% |
+| rs.13 | 216747218 | **5.832 sec (37.16 MB/s)** | 100.00% | 10.402 sec (20.84 MB/s) | 86.34% | 7.034 sec (30.81 MB/s) | 100.00% |
+| tm29 | 268435456 | 22.156 sec (12.12 MB/s) | 100.00% | 15.254 sec (17.60 MB/s) | 100.00% | **9.481 sec (28.31 MB/s)** | 100.00% |
